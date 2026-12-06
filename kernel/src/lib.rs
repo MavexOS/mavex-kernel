@@ -8,6 +8,11 @@ extern "C" {
     fn console_write(ptr: *const u8, len: usize);
     fn run_process(pid: u32);
     fn now_ns() -> f64;
+    fn random_fill(ptr: *mut u8, len: usize);
+}
+
+fn host_entropy(buf: &mut [u8]) {
+    unsafe { random_fill(buf.as_mut_ptr(), buf.len()) }
 }
 
 fn print(s: &str) {
@@ -795,12 +800,13 @@ pub extern "C" fn kmain() {
     print(&format!("MavexOS {} (wasm32) - kernel starting\n", ver));
     print("[ ok ] memory: wasm linear memory\n");
     with_sys(|s| {
+        s.entropy = Some(host_entropy);
         let v = &mut s.vfs;
         for d in ["/bin", "/dev", "/etc", "/home", "/home/user", "/tmp", "/usr"] {
             v.mkdir(d, 0o755).unwrap();
         }
         v.chmod("/tmp", 0o1777).unwrap();
-        for f in ["/dev/null", "/dev/tty"] { v.write_file(f, b"").unwrap(); v.chmod(f, 0o666).unwrap(); }
+        for f in ["/dev/null", "/dev/tty", "/dev/random", "/dev/urandom"] { v.write_file(f, b"").unwrap(); v.chmod(f, 0o666).unwrap(); }
         v.write_file("/etc/hostname", b"mavex\n").unwrap();
         boot_files(v);
         v.write_file("/etc/motd", b"Welcome to MavexOS. Type 'help' for commands.\n").unwrap();

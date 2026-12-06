@@ -13,6 +13,7 @@ pub mod errno {
     pub const CHILD: u16 = 10;
     pub const EXIST: u16 = 20;
     pub const INVAL: u16 = 28;
+    pub const IO: u16 = 29;
     pub const ISDIR: u16 = 31;
     pub const LOOP: u16 = 32;
     pub const NOENT: u16 = 44;
@@ -66,6 +67,7 @@ enum FdKind {
     PipeW(usize),
     Tty,
     Null,
+    Random,
 }
 
 #[derive(Clone, Debug)]
@@ -118,6 +120,8 @@ pub struct Sys {
     next_pid: u32,
     default_cred: (u32, u32),
     pub net: net::Net,
+    /// Host entropy source (set by the kernel at boot); backs /dev/random and /dev/urandom.
+    pub entropy: Option<fn(&mut [u8])>,
     pub hostinfo: procfs::HostInfo,
     pub ttys: Vec<Tty>,
 }
@@ -138,7 +142,7 @@ pub struct DirEnt {
 
 impl Sys {
     pub fn new(vfs: Vfs) -> Self {
-        Sys { vfs, procs: BTreeMap::new(), pipes: Vec::new(), next_pid: 1, default_cred: (0, 0), net: net::Net::new(), hostinfo: procfs::HostInfo::default(), ttys: vec![Tty::default()] }
+        Sys { vfs, procs: BTreeMap::new(), pipes: Vec::new(), next_pid: 1, default_cred: (0, 0), net: net::Net::new(), entropy: None, hostinfo: procfs::HostInfo::default(), ttys: vec![Tty::default()] }
     }
 
     pub fn new_tty(&mut self) -> u32 {
@@ -479,6 +483,7 @@ impl Sys {
         match abs.as_str() {
             "/dev/tty" => return self.open_fd(pid, Fd { kind: FdKind::Tty, preopen: None }),
             "/dev/null" => return self.open_fd(pid, Fd { kind: FdKind::Null, preopen: None }),
+            "/dev/random" | "/dev/urandom" => return self.open_fd(pid, Fd { kind: FdKind::Random, preopen: None }),
             _ => {}
         }
         match self.vfs.stat(&abs) {
@@ -590,6 +595,13 @@ impl Sys {
                 Ok(t.inp.drain(..n).collect())
             }
             FdKind::Null => Ok(Vec::new()),
+            FdKind::Random => {
+                let mut buf = vec![0u8; len.min(1 << 16)];
+                match self.entropy {
+                    Some(fill) => { fill(&mut buf); Ok(buf) }
+                    None => Err(errno::IO),
+                }
+            }
         }
     }
 
@@ -627,7 +639,7 @@ impl Sys {
                 self.ttys[ti].out.extend_from_slice(data);
                 Ok(data.len())
             }
-            FdKind::Null => Ok(data.len()),
+            FdKind::Null | FdKind::Random => Ok(data.len()), // writes to the pool are accepted and ignored
         }
     }
 
@@ -694,7 +706,7 @@ impl Sys {
         Ok(match &self.fd(pid, fd)?.kind {
             FdKind::File { append, .. } => (ftype::REG, *append),
             FdKind::Dir { .. } => (ftype::DIR, false),
-            FdKind::Tty | FdKind::Null => (ftype::CHAR, false),
+            FdKind::Tty | FdKind::Null | FdKind::Random => (ftype::CHAR, false),
             FdKind::PipeR(_) | FdKind::PipeW(_) => (ftype::UNKNOWN, false),
         })
     }
@@ -741,6 +753,18 @@ mod tests {
     fn open(s: &mut Sys, pid: u32, dirfd: u32, p: &str, flags: &str) -> R<u32> {
         let has = |c| flags.contains(c);
         s.path_open(pid, dirfd, p, has('c'), has('d'), has('x'), has('t'), has('a'), has('r'), has('w'))
+    }
+
+    #[test]
+    fn dev_random_reads_host_entropy() {
+        let (mut s, pid) = setup();
+        s.vfs.mkdir("/dev", 0o755).ok();
+        let fd = open(&mut s, pid, 3, "dev/urandom", "r").unwrap();
+        assert_eq!(s.fd_read(pid, fd, 16), Err(errno::IO), "no entropy source yet");
+        s.entropy = Some(|b| for (i, x) in b.iter_mut().enumerate() { *x = i as u8 ^ 0xa5 });
+        assert_eq!(s.fd_read(pid, fd, 4).unwrap(), vec![0xa5, 0xa4, 0xa7, 0xa6]);
+        assert_eq!(s.fd_read(pid, fd, 1 << 20).unwrap().len(), 1 << 16);
+        assert_eq!(s.fd_write(pid, fd, b"mix").unwrap(), 3);
     }
 
     #[test]

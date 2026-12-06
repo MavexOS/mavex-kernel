@@ -656,6 +656,7 @@
       host: {
         console_write(ptr, len) { K.consoleBuf += dec.decode(new Uint8Array(K.x.memory.buffer, ptr, len)); },
         run_process: runProcess,
+        random_fill: (p, n) => { const m = new Uint8Array(K.x.memory.buffer, p, n); for (let o = 0; o < n; o += 65536) crypto.getRandomValues(m.subarray(o, Math.min(n, o + 65536))); },
         now_ns: () => (performance.timeOrigin + performance.now()) * 1e6,
       },
     };
