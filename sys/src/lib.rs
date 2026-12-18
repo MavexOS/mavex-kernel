@@ -68,6 +68,7 @@ enum FdKind {
     Tty,
     Null,
     Random,
+    Zero,
 }
 
 #[derive(Clone, Debug)]
@@ -483,6 +484,7 @@ impl Sys {
         match abs.as_str() {
             "/dev/tty" => return self.open_fd(pid, Fd { kind: FdKind::Tty, preopen: None }),
             "/dev/null" => return self.open_fd(pid, Fd { kind: FdKind::Null, preopen: None }),
+            "/dev/zero" => return self.open_fd(pid, Fd { kind: FdKind::Zero, preopen: None }),
             "/dev/random" | "/dev/urandom" => return self.open_fd(pid, Fd { kind: FdKind::Random, preopen: None }),
             _ => {}
         }
@@ -595,6 +597,7 @@ impl Sys {
                 Ok(t.inp.drain(..n).collect())
             }
             FdKind::Null => Ok(Vec::new()),
+            FdKind::Zero => Ok(vec![0u8; len.min(1 << 16)]),
             FdKind::Random => {
                 let mut buf = vec![0u8; len.min(1 << 16)];
                 match self.entropy {
@@ -639,7 +642,7 @@ impl Sys {
                 self.ttys[ti].out.extend_from_slice(data);
                 Ok(data.len())
             }
-            FdKind::Null | FdKind::Random => Ok(data.len()), // writes to the pool are accepted and ignored
+            FdKind::Null | FdKind::Random | FdKind::Zero => Ok(data.len()), // writes to the pool are accepted and ignored
         }
     }
 
@@ -706,7 +709,7 @@ impl Sys {
         Ok(match &self.fd(pid, fd)?.kind {
             FdKind::File { append, .. } => (ftype::REG, *append),
             FdKind::Dir { .. } => (ftype::DIR, false),
-            FdKind::Tty | FdKind::Null | FdKind::Random => (ftype::CHAR, false),
+            FdKind::Tty | FdKind::Null | FdKind::Random | FdKind::Zero => (ftype::CHAR, false),
             FdKind::PipeR(_) | FdKind::PipeW(_) => (ftype::UNKNOWN, false),
         })
     }
@@ -765,6 +768,16 @@ mod tests {
         assert_eq!(s.fd_read(pid, fd, 4).unwrap(), vec![0xa5, 0xa4, 0xa7, 0xa6]);
         assert_eq!(s.fd_read(pid, fd, 1 << 20).unwrap().len(), 1 << 16);
         assert_eq!(s.fd_write(pid, fd, b"mix").unwrap(), 3);
+    }
+
+    #[test]
+    fn dev_zero_reads_zeros_and_swallows_writes() {
+        let (mut s, pid) = setup();
+        s.vfs.mkdir("/dev", 0o755).ok();
+        let fd = open(&mut s, pid, 3, "dev/zero", "rw").unwrap();
+        assert_eq!(s.fd_read(pid, fd, 5).unwrap(), vec![0u8; 5]);
+        assert_eq!(s.fd_read(pid, fd, 1 << 20).unwrap().len(), 1 << 16);
+        assert_eq!(s.fd_write(pid, fd, b"x").unwrap(), 1);
     }
 
     #[test]
