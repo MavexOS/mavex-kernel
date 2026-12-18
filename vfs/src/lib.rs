@@ -48,6 +48,7 @@ pub struct Stat {
     pub uid: u32,
     pub gid: u32,
     pub mtime: u64,
+    pub nlink: u32,
 }
 
 enum Data {
@@ -62,6 +63,7 @@ struct Node {
     uid: u32,
     gid: u32,
     mtime: u64,
+    nlink: u32,
 }
 
 pub struct Vfs {
@@ -82,7 +84,7 @@ impl Default for Vfs {
 
 impl Vfs {
     pub fn new() -> Self {
-        let root = Node { data: Data::Dir(BTreeMap::new()), mode: 0o755, uid: 0, gid: 0, mtime: 0 };
+        let root = Node { data: Data::Dir(BTreeMap::new()), mode: 0o755, uid: 0, gid: 0, mtime: 0, nlink: 1 };
         Vfs { nodes: vec![Some(root)], free: Vec::new(), cred: (0, 0), now: 0 }
     }
 
@@ -285,7 +287,7 @@ impl Vfs {
             }
             Err(Errno::NoEnt) if create => {
                 let (p, name) = self.parent_and_name(path)?;
-                self.insert(p, name, Node { data: Data::File(Vec::new()), mode: 0o644, uid: self.cred.0, gid: self.cred.1, mtime: self.now })
+                self.insert(p, name, Node { data: Data::File(Vec::new()), mode: 0o644, uid: self.cred.0, gid: self.cred.1, mtime: self.now, nlink: 1 })
             }
             Err(e) => Err(e),
         }
@@ -381,13 +383,13 @@ impl Vfs {
 
     pub fn mkdir(&mut self, path: &str, mode: u32) -> Result<()> {
         let (p, name) = self.parent_and_name(path)?;
-        self.insert(p, name, Node { data: Data::Dir(BTreeMap::new()), mode, uid: self.cred.0, gid: self.cred.1, mtime: self.now })?;
+        self.insert(p, name, Node { data: Data::Dir(BTreeMap::new()), mode, uid: self.cred.0, gid: self.cred.1, mtime: self.now, nlink: 1 })?;
         Ok(())
     }
 
     pub fn symlink(&mut self, target: &str, path: &str) -> Result<()> {
         let (p, name) = self.parent_and_name(path)?;
-        self.insert(p, name, Node { data: Data::Symlink(target.to_string()), mode: 0o777, uid: self.cred.0, gid: self.cred.1, mtime: self.now })?;
+        self.insert(p, name, Node { data: Data::Symlink(target.to_string()), mode: 0o777, uid: self.cred.0, gid: self.cred.1, mtime: self.now, nlink: 1 })?;
         Ok(())
     }
 
@@ -413,7 +415,7 @@ impl Vfs {
             },
             Err(Errno::NoEnt) => {
                 let (p, name) = self.parent_and_name(path)?;
-                self.insert(p, name, Node { data: Data::File(data.to_vec()), mode: 0o644, uid: self.cred.0, gid: self.cred.1, mtime: self.now })?;
+                self.insert(p, name, Node { data: Data::File(data.to_vec()), mode: 0o644, uid: self.cred.0, gid: self.cred.1, mtime: self.now, nlink: 1 })?;
                 Ok(())
             }
             Err(e) => Err(e),
@@ -454,7 +456,7 @@ impl Vfs {
             Data::Dir(m) => (Kind::Dir, m.len() as u64),
             Data::Symlink(t) => (Kind::Symlink, t.len() as u64),
         };
-        Stat { ino, kind, size, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime }
+        Stat { ino, kind, size, mode: n.mode, uid: n.uid, gid: n.gid, mtime: n.mtime, nlink: n.nlink }
     }
 
     pub fn unlink(&mut self, path: &str) -> Result<()> {
@@ -491,8 +493,32 @@ impl Vfs {
         if let Data::Dir(m) = &mut self.node_mut(parent).data {
             m.remove(name);
         }
-        self.nodes[child as usize] = None;
-        self.free.push(child);
+        let n = self.node_mut(child);
+        n.nlink = n.nlink.saturating_sub(1);
+        if n.nlink == 0 {
+            self.nodes[child as usize] = None;
+            self.free.push(child);
+        }
+    }
+
+    /// Hard link: `to` becomes another name for the file at `from` (not directories).
+    pub fn link(&mut self, from: &str, to: &str) -> Result<()> {
+        let ino = self.walk(from, false, 0)?;
+        if matches!(self.node(ino).data, Data::Dir(_)) {
+            return Err(Errno::Perm);
+        }
+        let (p, name) = self.parent_and_name(to)?;
+        if let Data::Dir(m) = &self.node(p).data {
+            if m.contains_key(&name) {
+                return Err(Errno::Exist);
+            }
+        }
+        self.may_modify_dir(p, None)?;
+        if let Data::Dir(m) = &mut self.node_mut(p).data {
+            m.insert(name, ino);
+        }
+        self.node_mut(ino).nlink += 1;
+        Ok(())
     }
 
     pub fn rename(&mut self, from: &str, to: &str) -> Result<()> {

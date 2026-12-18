@@ -328,7 +328,7 @@
         if (r < 0) return -r;
         setU32(nout, copyOut(r, buf, bufLen)); return 0;
       },
-      fd_renumber() { return ENOSYS; },
+      fd_renumber(from, to) { return errOf(x.k_fd_renumber(pid, from, to)); },
       path_open(dirfd, _lookup, p, n, oflags, rights, _inh, fdflags, out) {
         const dir = (oflags & 2) !== 0;
         const read = dir || (rights & 0x4002n) !== 0n || (rights & 64n) === 0n;
@@ -359,7 +359,10 @@
         m8().set(staged(r), out); return 0;
       },
       path_filestat_set_times() { return 0; },
-      path_link() { return ENOSYS; },
+      path_link(d1, _flags, p1, n1, d2, p2, n2) {
+        const [[a, an], [b, bn]] = packed(readStr(p1, n1), readStr(p2, n2));
+        return errOf(x.k_path_link(pid, d1, a, an, d2, b, bn));
+      },
       sock_accept() { return ENOSYS; }, sock_recv() { return ENOSYS; }, sock_send() { return ENOSYS; }, sock_shutdown() { return ENOSYS; },
     };
   }

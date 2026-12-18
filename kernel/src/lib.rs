@@ -472,7 +472,7 @@ fn filestat_bytes(st: mavex_vfs::Stat) -> Vec<u8> {
     };
     b.push(ft);
     b.extend_from_slice(&[0u8; 7]);
-    b.extend_from_slice(&1u64.to_le_bytes());
+    b.extend_from_slice(&(st.nlink as u64).to_le_bytes());
     b.extend_from_slice(&st.size.to_le_bytes());
     for _ in 0..3 {
         b.extend_from_slice(&st.mtime.to_le_bytes());
@@ -552,6 +552,17 @@ pub unsafe extern "C" fn k_path_unlink(pid: u32, dirfd: u32, p: *const u8, n: us
 pub unsafe extern "C" fn k_path_rename(pid: u32, d1: u32, p1: *const u8, n1: usize, d2: u32, p2: *const u8, n2: usize) -> i32 {
     let (a, b) = (str_arg(p1, n1), str_arg(p2, n2));
     with_sys(|s| wr(s.path_rename(pid, d1, a, d2, b), |_| 0))
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn k_path_link(pid: u32, dirfd: u32, p: *const u8, n: usize, dirfd2: u32, q: *const u8, m: usize) -> i32 {
+    let (a, b) = (str_arg(p, n).to_string(), str_arg(q, m).to_string());
+    with_sys(|s| wr(s.path_link(pid, dirfd, &a, dirfd2, &b), |_| 0))
+}
+
+#[no_mangle]
+pub extern "C" fn k_fd_renumber(pid: u32, from: u32, to: u32) -> i32 {
+    with_sys(|s| wr(s.fd_renumber(pid, from, to), |_| 0))
 }
 
 #[no_mangle]

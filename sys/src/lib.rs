@@ -540,6 +540,27 @@ impl Sys {
         self.vfs.symlink(target, &abs).map_err(verr)
     }
 
+    pub fn path_link(&mut self, pid: u32, dirfd: u32, path: &str, dirfd2: u32, path2: &str) -> R<()> {
+        self.enter(pid);
+        let from = self.resolve(pid, dirfd, path)?;
+        let to = self.resolve(pid, dirfd2, path2)?;
+        self.vfs.link(&from, &to).map_err(verr)
+    }
+
+    /// dup2: makes `to` refer to the same open file as `from` (closing `to` first); a no-op when they are equal.
+    pub fn fd_renumber(&mut self, pid: u32, from: u32, to: u32) -> R<()> {
+        let f = self.fd(pid, from)?.clone();
+        if from == to {
+            return Ok(());
+        }
+        if self.procs.get(&pid).ok_or(errno::CHILD)?.fds.contains_key(&to) {
+            self.fd_close(pid, to)?;
+        }
+        self.pipe_ref(&f.kind.clone(), 1);
+        self.procs.get_mut(&pid).ok_or(errno::CHILD)?.fds.insert(to, f);
+        Ok(())
+    }
+
     pub fn path_readlink(&mut self, pid: u32, dirfd: u32, path: &str) -> R<String> {
         self.enter(pid);
         let abs = self.resolve(pid, dirfd, path)?;
@@ -690,7 +711,7 @@ impl Sys {
     }
 
     pub fn fd_stat(&self, pid: u32, fd: u32) -> R<Stat> {
-        let synth = |kind, mode| Stat { ino: 0, kind, size: 0, mode, uid: 0, gid: 0, mtime: 0 };
+        let synth = |kind, mode| Stat { ino: 0, kind, size: 0, mode, uid: 0, gid: 0, mtime: 0, nlink: 1 };
         match &self.fd(pid, fd)?.kind {
             FdKind::File { ino, .. } => {
                 if self.vfs.live(*ino) {
@@ -778,6 +799,31 @@ mod tests {
         assert_eq!(s.fd_read(pid, fd, 5).unwrap(), vec![0u8; 5]);
         assert_eq!(s.fd_read(pid, fd, 1 << 20).unwrap().len(), 1 << 16);
         assert_eq!(s.fd_write(pid, fd, b"x").unwrap(), 1);
+    }
+
+    #[test]
+    fn dup2_and_hard_links() {
+        let (mut s, pid) = setup();
+        let a = open(&mut s, pid, 4, "a.txt", "cw").unwrap();
+        s.fd_write(pid, a, b"one").unwrap();
+        s.fd_close(pid, a).unwrap();
+        // hard link shares data and counts links
+        s.path_link(pid, 4, "a.txt", 4, "b.txt").unwrap();
+        assert_eq!(s.vfs.stat("/home/u/b.txt").unwrap().nlink, 2);
+        assert_eq!(s.path_link(pid, 4, "a.txt", 4, "b.txt"), Err(errno::EXIST));
+        s.vfs.unlink("/home/u/a.txt").unwrap();
+        assert_eq!(s.vfs.read_file("/home/u/b.txt").unwrap(), b"one");
+        assert_eq!(s.vfs.stat("/home/u/b.txt").unwrap().nlink, 1);
+        // dup2 onto a free and onto an occupied fd
+        let r = open(&mut s, pid, 4, "b.txt", "r").unwrap();
+        let w = open(&mut s, pid, 4, "c.txt", "cw").unwrap();
+        s.fd_renumber(pid, w, 20).unwrap();
+        s.fd_write(pid, 20, b"dup").unwrap();
+        s.fd_renumber(pid, r, w).unwrap();
+        assert_eq!(s.fd_read(pid, w, 3).unwrap(), b"one");
+        assert_eq!(s.fd_renumber(pid, 99, 5), Err(errno::BADF));
+        s.fd_renumber(pid, w, w).unwrap();
+        assert_eq!(s.vfs.read_file("/home/u/c.txt").unwrap(), b"dup");
     }
 
     #[test]
