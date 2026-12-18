@@ -463,9 +463,7 @@ pub extern "C" fn k_fd_set_size(pid: u32, fd: u32, len: f64) -> i32 {
 
 fn filestat_bytes(st: mavex_vfs::Stat) -> Vec<u8> {
     let mut b = Vec::with_capacity(64);
-    // The wasi `dev` field is unused, so it carries owner info: bit 63 valid, 0..16 mode, 16..40 uid, 40..63 gid (uucore::mavex in MavexOS reads it).
-    let dev = (1u64 << 63) | (st.mode as u64 & 0xffff) | ((st.uid as u64 & 0xff_ffff) << 16) | ((st.gid as u64 & 0x7f_ffff) << 40);
-    b.extend_from_slice(&dev.to_le_bytes());
+    b.extend_from_slice(&0u64.to_le_bytes());
     b.extend_from_slice(&(st.ino as u64).to_le_bytes());
     let ft = match st.kind {
         Kind::File => 4u8,
