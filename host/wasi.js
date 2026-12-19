@@ -522,13 +522,13 @@
         return n;
       },
       us_listen(pp, pn) {
-        const path = readStr(pp, pn);
+        const path = str(pp, pn);
         if (!path.startsWith("/")) return -22;
         for (const k in S.us) if (S.us[k].kind === "l" && S.us[k].path === path) return -98;
         const id = ++S.usSeq; S.us[id] = { kind: "l", owner: pid, path, pending: [], deadline: 0 }; return id;
       },
       us_connect(pp, pn) {
-        const path = readStr(pp, pn);
+        const path = str(pp, pn);
         const l = Object.values(S.us).find((o) => o.kind === "l" && o.path === path);
         if (!l || l.pending.length >= 16) return -111;
         const c = ++S.usSeq, sv = ++S.usSeq;
