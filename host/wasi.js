@@ -44,7 +44,9 @@
 
   /* ---- Asyncify scheduler: tasks suspend inside blocking imports and are resumed by pump() ---- */
   const AGAIN = 6, EPIPE = 64, AS_UNWIND = 1, AS_REWIND = 2, ASYNC_BUF = 1 << 20;
-  const S = { tasks: new Map(), cur: null, pumping: false, timer: 0, onIdle: null, ttys: [], cols: 80, rows: 24, busy: 0, gen: 0, fetches: {}, fetchSeq: 0, socks: {}, sockSeq: 0, us: {}, usSeq: 0 };
+  const S = { tasks: new Map(), cur: null, pumping: false, timer: 0, onIdle: null, ttys: [], cols: 80, rows: 24, busy: 0, gen: 0, fetches: {}, fetchSeq: 0, socks: {}, sockSeq: 0, us: {}, usSeq: 0, gfx: {}, gfxSeq: 0 };
+  // Input from the page's compositor (web/gfx.js) arrives here: [type, a, b, c] records queued per surface.
+  globalThis.mavexGfxEvent = (id, t, a, b, c) => { const g = S.gfx[id]; if (g && g.q.length < 256) { g.q.push([t >>> 0, a >>> 0, b >>> 0, c >>> 0]); S.gen++; } };
   const newTtyState = () => ({ icanon: true, echo: true, isig: true, raw: false, rawBy: "", onOutput: null });
   S.ttys[0] = newTtyState();
   const ttyOf = (t) => (t.tty === undefined ? (t.tty = K.x.k_proc_tty(t.pid)) : t.tty);
@@ -128,6 +130,7 @@
     for (const id in S.fetches) { const f = S.fetches[id]; if (!S.tasks.has(f.owner)) { try { f.ctl.abort(); } catch (_) {} delete S.fetches[id]; } }
     for (const id in S.socks) if (!S.tasks.has(S.socks[id].owner)) delete S.socks[id];
     for (const id in S.us) if (S.us[id] && !S.tasks.has(S.us[id].owner)) usClose(Number(id));
+    for (const id in S.gfx) if (!S.tasks.has(S.gfx[id].owner)) { try { globalThis.mavexGfx && globalThis.mavexGfx.destroy(Number(id)); } catch (e) {} delete S.gfx[id]; }
     flushOutput();
     clearTimeout(S.timer);
     if (more) { S.timer = setTimeout(pump, 0); return; }
@@ -521,6 +524,38 @@
         if (outPort) dv().setUint32(outPort, m.from, true);
         return n;
       },
+      // Window surfaces. The page's compositor (web/gfx.js, globalThis.mavexGfx) shows each as a window. A program draws in its own
+      // memory and copies finished RGBA frames in with gfx_present; input comes back as 16-byte records [type, a, b, c] (u32 LE):
+      // 1 key down, 2 key up (a keyCode, b char code, c modifiers 1 shift 2 ctrl 4 alt 8 meta), 3 mouse move (a x, b y, c buttons),
+      // 4 mouse down, 5 mouse up (a x, b y, c button), 6 close request, 7 wheel (a x, b y, c deltaY as i32).
+      gfx_create(w, h, tp, tn) {
+        const g = globalThis.mavexGfx; if (!g) return -38;
+        if (w < 1 || h < 1 || w > 4096 || h > 4096) return -22;
+        const id = ++S.gfxSeq; S.gfx[id] = { owner: pid, w, h, q: [], deadline: 0 };
+        g.create(id, w, h, str(tp, tn)); return id;
+      },
+      gfx_title(id, tp, tn) { const s = S.gfx[id]; if (!s || s.owner !== pid) return -9; globalThis.mavexGfx.title(id, str(tp, tn)); return 0; },
+      gfx_present(id, ptr, len) {
+        const s = S.gfx[id]; if (!s || s.owner !== pid) return -9;
+        if (len !== s.w * s.h * 4) return -22;
+        globalThis.mavexGfx.present(id, m8().slice(ptr, ptr + len)); return 0;
+      },
+      gfx_poll(id, ptr, cap, ms) {
+        rewound(task);
+        const s = S.gfx[id]; if (!s || s.owner !== pid) return -9;
+        if (!s.q.length) {
+          if (!canBlock(task)) return -11;
+          const now = performance.now();
+          if (!s.deadline) s.deadline = ms > 0 ? now + ms : Infinity;
+          if (now < s.deadline) return block(task, () => !S.gfx[id] || s.q.length > 0 || performance.now() >= s.deadline, s.deadline === Infinity ? 0 : s.deadline);
+          s.deadline = 0; return -110;
+        }
+        s.deadline = 0;
+        let n = 0;
+        while (n < cap && s.q.length) { const e = s.q.shift(); for (let k = 0; k < 4; k++) dv().setUint32(ptr + n * 16 + k * 4, e[k], true); n++; }
+        return n;
+      },
+      gfx_destroy(id) { const s = S.gfx[id]; if (s && s.owner === pid) { try { globalThis.mavexGfx.destroy(id); } catch (e) {} delete S.gfx[id]; S.gen++; } return 0; },
       us_listen(pp, pn) {
         const path = str(pp, pn);
         if (!path.startsWith("/")) return -22;
